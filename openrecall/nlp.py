@@ -7,8 +7,12 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Constants
-MODEL_NAME: str = "all-MiniLM-L6-v2"
-EMBEDDING_DIM: int = 384  # Dimension for all-MiniLM-L6-v2
+MODEL_NAME: str = "cl-nagoya/ruri-v3-130m"
+EMBEDDING_DIM: int = 512  # Dimension for ruri-v3-130m
+
+# ruri requires task-specific prefixes
+DOC_PREFIX: str = "文章: "
+QUERY_PREFIX: str = "検索クエリ: "
 
 # Load the model globally to avoid reloading it on every call
 try:
@@ -21,19 +25,16 @@ except Exception as e:
 
 def get_embedding(text: str) -> np.ndarray:
     """
-    Generates a sentence embedding for the given text.
+    Generates a document embedding for the given text.
 
-    Splits the text into lines, encodes each line using the pre-loaded
-    SentenceTransformer model, and returns the mean of the embeddings.
-    Handles empty input text by returning a zero vector.
+    Splits the text into lines, prepends ruri's document prefix,
+    encodes each line, and returns the mean of the embeddings.
 
     Args:
-        text: The input string to embed.
+        text: The input string to embed (OCR text from screenshots).
 
     Returns:
-        A numpy array representing the mean embedding of the text lines,
-        or a zero vector if the input is empty, whitespace only, or the
-        model failed to load. The array type is float32.
+        A numpy array (float32) of the mean embedding.
     """
     if model is None:
         logger.error("SentenceTransformer model is not loaded. Returning zero vector.")
@@ -43,8 +44,7 @@ def get_embedding(text: str) -> np.ndarray:
         logger.warning("Input text is empty or whitespace. Returning zero vector.")
         return np.zeros(EMBEDDING_DIM, dtype=np.float32)
 
-    # Split text into non-empty lines
-    sentences = [line for line in text.split("\n") if line.strip()]
+    sentences = [DOC_PREFIX + line for line in text.split("\n") if line.strip()]
 
     if not sentences:
         logger.warning("No non-empty lines found after splitting. Returning zero vector.")
@@ -52,11 +52,37 @@ def get_embedding(text: str) -> np.ndarray:
 
     try:
         sentence_embeddings = model.encode(sentences)
-        # Calculate the mean embedding
         mean_embedding = np.mean(sentence_embeddings, axis=0, dtype=np.float32)
         return mean_embedding
     except Exception as e:
         logger.error(f"Error generating embedding: {e}")
+        return np.zeros(EMBEDDING_DIM, dtype=np.float32)
+
+
+def get_query_embedding(query: str) -> np.ndarray:
+    """
+    Generates a query embedding for search.
+
+    Prepends ruri's query prefix before encoding.
+
+    Args:
+        query: The search query string.
+
+    Returns:
+        A numpy array (float32) of the query embedding.
+    """
+    if model is None:
+        logger.error("SentenceTransformer model is not loaded. Returning zero vector.")
+        return np.zeros(EMBEDDING_DIM, dtype=np.float32)
+
+    if not query or query.isspace():
+        return np.zeros(EMBEDDING_DIM, dtype=np.float32)
+
+    try:
+        embedding = model.encode([QUERY_PREFIX + query])[0]
+        return np.asarray(embedding, dtype=np.float32)
+    except Exception as e:
+        logger.error(f"Error generating query embedding: {e}")
         return np.zeros(EMBEDDING_DIM, dtype=np.float32)
 
 
@@ -80,5 +106,4 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
         return 0.0
 
     similarity = np.dot(a, b) / (norm_a * norm_b)
-    # Clip values to handle potential floating-point inaccuracies slightly outside [-1, 1]
     return float(np.clip(similarity, -1.0, 1.0))

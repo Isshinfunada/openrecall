@@ -353,8 +353,8 @@ def is_user_active_osx() -> bool:
                 # Convert idle time from nanoseconds to seconds
                 idle_seconds = idle_time / 1_000_000_000  # Use underscore for clarity
 
-                # If idle time is less than 5 seconds, consider the user active
-                return idle_seconds < 5.0
+                # If idle time is less than 120 seconds, consider the user active
+                return idle_seconds < 120.0
 
         # If "HIDIdleTime" is not found (e.g., screen locked), assume inactive?
         # Or assume active as a fallback? Let's assume active for now.

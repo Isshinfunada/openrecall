@@ -1,9 +1,15 @@
+import glob
+import os
 import sqlite3
+import logging
+import time
 from collections import namedtuple
 import numpy as np
 from typing import Any, List, Optional, Tuple
 
-from openrecall.config import db_path
+from openrecall.config import db_path, screenshots_path
+
+logger = logging.getLogger(__name__)
 
 # Define the structure of a database entry using namedtuple
 Entry = namedtuple("Entry", ["id", "app", "title", "text", "timestamp", "embedding"])
@@ -131,3 +137,109 @@ def insert_entry(
         # More specific error handling can be added (e.g., IntegrityError for UNIQUE constraint)
         print(f"Database error during insertion: {e}")
     return last_row_id
+
+
+def migrate_embeddings(target_dim: int = 512) -> None:
+    """
+    Re-embeds all existing entries whose embedding dimension doesn't match target_dim.
+
+    This handles the migration from all-MiniLM-L6-v2 (384-dim) to ruri-v3-130m (512-dim).
+    Entries are detected by checking the byte length of the embedding BLOB:
+    old = 384 * 4 = 1536 bytes, new = 512 * 4 = 2048 bytes.
+    """
+    from openrecall.nlp import get_embedding
+
+    target_bytes = target_dim * 4  # float32 = 4 bytes
+
+    try:
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, text, LENGTH(embedding) as emb_len FROM entries "
+                "WHERE LENGTH(embedding) != ?",
+                (target_bytes,),
+            )
+            rows = cursor.fetchall()
+
+            if not rows:
+                logger.info("No embedding migration needed.")
+                return
+
+            logger.info(f"Migrating {len(rows)} embeddings to {target_dim}-dim...")
+
+            for row in rows:
+                text = row["text"]
+                if not text or text.isspace():
+                    continue
+
+                new_emb = get_embedding(text)
+                new_bytes = new_emb.astype(np.float32).tobytes()
+
+                cursor.execute(
+                    "UPDATE entries SET embedding = ? WHERE id = ?",
+                    (new_bytes, row["id"]),
+                )
+
+            conn.commit()
+            logger.info(f"Embedding migration complete: {len(rows)} entries updated.")
+
+    except Exception as e:
+        logger.error(f"Embedding migration failed: {e}", exc_info=True)
+
+
+def cleanup_old_entries(retention_days: int = 5) -> None:
+    """
+    Delete DB entries and screenshot files older than retention_days.
+
+    Runs at startup to keep storage usage bounded.
+    Screenshots are identified by timestamp-based filenames (e.g. 1740000000.webp).
+    """
+    cutoff_ts = time.time() - (retention_days * 86400)
+
+    try:
+        with sqlite3.connect(db_path) as conn:
+            cursor = conn.cursor()
+
+            # Count entries to delete (for logging)
+            cursor.execute(
+                "SELECT COUNT(*) FROM entries WHERE timestamp < ?", (cutoff_ts,)
+            )
+            count = cursor.fetchone()[0]
+
+            if count == 0:
+                logger.info(
+                    f"Storage cleanup: no entries older than {retention_days} days."
+                )
+                return
+
+            # Delete old DB entries
+            cursor.execute("DELETE FROM entries WHERE timestamp < ?", (cutoff_ts,))
+            conn.commit()
+
+            logger.info(
+                f"Storage cleanup: deleted {count} DB entries "
+                f"older than {retention_days} days."
+            )
+
+    except sqlite3.Error as e:
+        logger.error(f"Storage cleanup DB error: {e}")
+
+    # Delete old screenshot files
+    deleted_files = 0
+    try:
+        for f in glob.glob(os.path.join(screenshots_path, "*.webp")):
+            try:
+                ts = int(os.path.basename(f).replace(".webp", ""))
+                if ts < cutoff_ts:
+                    os.remove(f)
+                    deleted_files += 1
+            except (ValueError, OSError):
+                pass
+
+        if deleted_files > 0:
+            logger.info(
+                f"Storage cleanup: deleted {deleted_files} screenshot files."
+            )
+    except Exception as e:
+        logger.error(f"Storage cleanup screenshot error: {e}")

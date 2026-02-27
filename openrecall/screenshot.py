@@ -16,6 +16,26 @@ from openrecall.utils import (
     is_user_active,
 )
 
+# Apps to exclude from screenshot capture (active window check)
+EXCLUDED_APPS = {
+    "Microsoft Teams",
+    "zoom.us",
+}
+
+# Window titles to exclude (partial match)
+EXCLUDED_TITLES = [
+    "OpenRecall",
+    "Zoom",
+]
+
+# Keywords in OCR text that trigger exclusion (catches secondary monitor)
+EXCLUDED_TEXT_KEYWORDS = [
+    "Microsoft Teams",
+    "Zoom Meeting",
+    "Zoom Workplace",
+]
+
+
 
 def mean_structured_similarity_index(
     img1: np.ndarray, img2: np.ndarray, L: int = 255
@@ -112,94 +132,92 @@ def record_screenshots_thread() -> None:
     screenshots, associated OCR text, embeddings, and active application info.
     Runs in an infinite loop, intended to be executed in a separate thread.
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    logging.basicConfig(level=logging.INFO)
+
     # TODO: Move this environment variable setting to the application's entry point.
     # HACK: Prevents a warning/error from the huggingface/tokenizers library
     # when used in environments where multiprocessing fork safety is a concern.
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-    last_screenshots: List[np.ndarray] = take_screenshots()
+    try:
+        last_screenshots: List[np.ndarray] = take_screenshots()
+        logger.info(f"Initial screenshots taken: {len(last_screenshots)} monitors")
+        for i, s in enumerate(last_screenshots):
+            logger.info(f"  Monitor {i}: shape={s.shape}, mean={s.mean():.1f}")
+    except Exception as e:
+        logger.error(f"Failed to take initial screenshots: {e}", exc_info=True)
+        return
 
+    loop_count = 0
     while True:
-        if not is_user_active():
-            time.sleep(3)  # Wait longer if user is inactive
-            continue
+        try:
+            active = is_user_active()
+            loop_count += 1
+            if loop_count <= 5 or loop_count % 20 == 0:
+                logger.info(f"Loop {loop_count}: is_user_active={active}")
+            if not active:
+                time.sleep(3)  # Wait longer if user is inactive
+                continue
 
-        current_screenshots: List[np.ndarray] = take_screenshots()
+            # Skip capture if the active app is excluded
+            active_app = get_active_app_name() or ""
+            if active_app in EXCLUDED_APPS:
+                time.sleep(3)
+                continue
 
-        # Ensure we have a last_screenshot for each current_screenshot
-        # This handles cases where monitor setup might change (though unlikely mid-run)
-        if len(last_screenshots) != len(current_screenshots):
-             # If monitor count changes, reset last_screenshots and continue
-             last_screenshots = current_screenshots
-             time.sleep(3)
-             continue
+            # Skip capture if the active window title contains an excluded keyword
+            active_title = get_active_window_title() or ""
+            if any(kw in active_title for kw in EXCLUDED_TITLES):
+                time.sleep(3)
+                continue
+
+            current_screenshots: List[np.ndarray] = take_screenshots()
+
+            # Ensure we have a last_screenshot for each current_screenshot
+            # This handles cases where monitor setup might change (though unlikely mid-run)
+            if len(last_screenshots) != len(current_screenshots):
+                # If monitor count changes, reset last_screenshots and continue
+                last_screenshots = current_screenshots
+                time.sleep(3)
+                continue
 
 
-        for i, current_screenshot in enumerate(current_screenshots):
-            last_screenshot = last_screenshots[i]
+            for i, current_screenshot in enumerate(current_screenshots):
+                last_screenshot = last_screenshots[i]
+                similar = is_similar(current_screenshot, last_screenshot)
+                if loop_count <= 5 or loop_count % 20 == 0:
+                    logger.info(f"  Monitor {i}: similar={similar}, mean={current_screenshot.mean():.1f}")
 
-            if not is_similar(current_screenshot, last_screenshot):
-                last_screenshots[i] = current_screenshot  # Update the last screenshot for this monitor
-                image = Image.fromarray(current_screenshot)
-                timestamp = int(time.time())
-                filename = f"{timestamp}_{i}.webp" # Add monitor index to filename for uniqueness
-                filepath = os.path.join(screenshots_path, filename)
-                image.save(
-                    filepath,
-                    format="webp",
-                    lossless=True,
-                )
-                text: str = extract_text_from_image(current_screenshot)
-                # Only proceed if OCR actually extracts text
-                if text.strip():
-                    embedding: np.ndarray = get_embedding(text)
-                    active_app_name: str = get_active_app_name() or "Unknown App"
-                    active_window_title: str = get_active_window_title() or "Unknown Title"
-                    insert_entry(
-                        text, timestamp, embedding, active_app_name, active_window_title, filename # Pass filename
+                if not similar:
+                    last_screenshots[i] = current_screenshot  # Update the last screenshot for this monitor
+                    image = Image.fromarray(current_screenshot)
+                    timestamp = int(time.time())
+                    filepath = os.path.join(screenshots_path, f"{timestamp}.webp")
+                    image.save(
+                        filepath,
+                        format="webp",
+                        lossless=True,
                     )
+                    logger.info(f"Screenshot saved: {filepath}")
+                    text: str = extract_text_from_image(current_screenshot)
+                    # Check if OCR text contains excluded keywords
+                    if any(kw in text for kw in EXCLUDED_TEXT_KEYWORDS):
+                        os.remove(filepath)
+                        logger.info(f"Excluded (keyword in OCR text): {filepath}")
+                        continue
+                    # Only proceed if OCR actually extracts text
+                    if text.strip():
+                        embedding: np.ndarray = get_embedding(text)
+                        active_app_name: str = get_active_app_name() or "Unknown App"
+                        active_window_title: str = get_active_window_title() or "Unknown Title"
+                        insert_entry(
+                            text, timestamp, embedding, active_app_name, active_window_title
+                        )
+                        logger.info(f"Entry inserted: app={active_app_name}, title={active_window_title}")
 
-        time.sleep(3) # Wait before taking the next screenshot
-
-    return screenshots
-
-
-def record_screenshots_thread():
-    # TODO: fix the error from huggingface tokenizers
-    import os
-
-    os.environ["TOKENIZERS_PARALLELISM"] = "false"
-
-    last_screenshots = take_screenshots()
-
-    while True:
-        if not is_user_active():
+            time.sleep(3) # Wait before taking the next screenshot
+        except Exception as e:
+            logger.error(f"Error in screenshot thread: {e}", exc_info=True)
             time.sleep(3)
-            continue
-
-        screenshots = take_screenshots()
-
-        for i, screenshot in enumerate(screenshots):
-
-            last_screenshot = last_screenshots[i]
-
-            if not is_similar(screenshot, last_screenshot):
-                last_screenshots[i] = screenshot
-                image = Image.fromarray(screenshot)
-                timestamp = int(time.time())
-                image.save(
-                    os.path.join(screenshots_path, f"{timestamp}.webp"),
-                    format="webp",
-                    lossless=True,
-                )
-                text: str = extract_text_from_image(current_screenshot)
-                # Only proceed if OCR actually extracts text
-                if text.strip():
-                    embedding: np.ndarray = get_embedding(text)
-                    active_app_name: str = get_active_app_name() or "Unknown App"
-                    active_window_title: str = get_active_window_title() or "Unknown Title"
-                    insert_entry(
-                        text, timestamp, embedding, active_app_name, active_window_title, filename # Pass filename
-                    )
-
-        time.sleep(3) # Wait before taking the next screenshot

@@ -23,7 +23,11 @@ install_requires = [
 # Define OS-specific dependencies
 extras_require = {
     "windows": ["pywin32", "psutil"],
-    "macos": ["pyobjc==10.3"],
+    "macos": [
+        "pyobjc==10.3",
+        "pyobjc-framework-Vision>=10.0",
+        "pyobjc-framework-Quartz>=10.0",
+    ],
     "linux": [],
     "python-doctr": [
         "python-doctr @ git+https://github.com/koenvaneijk/doctr.git@af711bc04eb8876a7189923fb51ec44481ee18cd"
@@ -45,11 +49,14 @@ else:
 if current_os and current_os in extras_require:
     install_requires.extend(extras_require[current_os])
 
-install_requires.extend(extras_require.get("python-doctr", []))
+# macOS uses Apple Vision framework for OCR (no doctr needed)
+# Other platforms fall back to python-doctr
+if current_os != "macos":
+    install_requires.extend(extras_require.get("python-doctr", []))
 
 setup(
     name="OpenRecall",
-    version="0.8",
+    version="0.9",
     packages=find_packages(),
     install_requires=install_requires,
     long_description=long_description,

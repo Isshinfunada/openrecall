@@ -63,7 +63,109 @@ OpenRecall offers several key advantages over closed-source alternatives:
 - [Roadmap](https://github.com/orgs/openrecall/projects/2) and you can [vote for your favorite features](https://github.com/openrecall/openrecall/discussions/9#discussion-6775473)
 - [FAQ](https://github.com/openrecall/openrecall/wiki/FAQ)
 
-## Get Started
+## Fork Changes (master branch)
+
+This fork (`master` branch) includes the following customizations for macOS + Japanese environment:
+
+### OCR: Apple Vision Framework (macOS)
+- Replaced `python-doctr` (Latin-only) with **Apple Vision framework** on macOS
+- Supports **Japanese (ja-JP) + English (en-US)** recognition
+- Uses `VNRecognizeTextRequest` with accurate recognition level and language correction
+- Non-macOS platforms fall back to the original doctr implementation
+
+### Embedding Model: ruri-v3-130m
+- Replaced `all-MiniLM-L6-v2` (384-dim, English-centric) with **[cl-nagoya/ruri-v3-130m](https://huggingface.co/cl-nagoya/ruri-v3-130m)** (512-dim, Japanese-optimized)
+- Uses task-specific prefixes (`文章:` for documents, `検索クエリ:` for queries) per ruri specification
+- Separate `get_query_embedding()` function for search queries
+- Automatic migration from 384-dim to 512-dim embeddings on startup
+
+### Storage Management
+- Auto-cleanup of DB entries and screenshots older than **5 days** (runs at startup)
+- Prevents unbounded storage growth
+
+### Screenshot Filtering
+- Excludes captures from **Microsoft Teams** and **Zoom** (app name, window title, and OCR text matching)
+- Idle threshold raised to **120 seconds** (from 5s) to reduce noise
+
+---
+
+## Setup (macOS / Apple Silicon)
+
+### Prerequisites
+- Python 3.11 (`brew install python@3.11`)
+- macOS (Apple Silicon)
+
+### Install
+
+```bash
+python3 -m pip install --upgrade --no-cache-dir git+https://github.com/Isshinfunada/openrecall.git@master
+```
+
+Initial run downloads `cl-nagoya/ruri-v3-130m` (~500MB).
+
+### Run
+
+```bash
+python3 -m openrecall.app
+```
+
+Open [http://localhost:8082](http://localhost:8082).
+
+### Auto-start (launchd)
+
+Create `~/Library/LaunchAgents/com.openrecall.app.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.openrecall.app</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/python3</string>
+        <string>-m</string>
+        <string>openrecall.app</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/openrecall-stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/openrecall-stderr.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl load ~/Library/LaunchAgents/com.openrecall.app.plist
+```
+
+### Embedding Migration
+
+Upgrading from upstream (all-MiniLM-L6-v2, 384-dim) is automatic. Existing embeddings are re-embedded to ruri-v3-130m (512-dim) on first startup.
+
+### Data
+
+| Item | Path |
+|---|---|
+| Database | `~/Library/Application Support/openrecall/db.sqlite` |
+| Screenshots | `~/Library/Application Support/openrecall/screenshots/` |
+| Retention | 5 days (auto-cleanup at startup) |
+
+### Update
+
+```bash
+python3 -m pip install --upgrade --no-cache-dir git+https://github.com/Isshinfunada/openrecall.git@master
+```
+
+---
+
+## Get Started (Upstream)
 
 ### Prerequisites
 - Python 3.11
